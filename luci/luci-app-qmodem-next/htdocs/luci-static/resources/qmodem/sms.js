@@ -44,14 +44,45 @@ function deleteMany(modem, ids) {
 	});
 }
 
+// Parse +CPMS? into the storage layout used by the UI.
+//
+// Modems differ in spacing ("+CPMS: \"ME\",0,50,..." vs
+// "+CPMS: \"ME\", 0, 50, ...") and in whether the third triplet is present,
+// so the reply is matched triplet by triplet instead of with one rigid
+// pattern.  Before this, FM350 (spaces after every comma) failed to match and
+// mem2/mem3 silently fell back to SM even though the modem reported ME.
 function parseStorage(result) {
-	var storage = { mem1: result.configured || 'SM', mem2: 'SM', mem3: 'SM', ME: { used: 0, total: 0 }, SM: { used: 0, total: 0 } };
-	var match = (result.response || '').match(/\+CPMS:\s*"?([^",]+)"?,(\d+),(\d+),"?([^",]+)"?,(\d+),(\d+)(?:,"?([^",]+)"?,(\d+),(\d+))?/);
-	if (!match) return storage;
-	storage.mem1 = match[1]; storage.mem2 = match[4]; storage.mem3 = match[7] || match[4];
-	[ [ match[1], match[2], match[3] ], [ match[4], match[5], match[6] ], [ match[7], match[8], match[9] ] ].forEach(function(values) {
-		if (values[0] === 'SM' || values[0] === 'ME') storage[values[0]] = { used: +values[1] || 0, total: +values[2] || 0 };
+	var configured = result.configured || 'SM';
+	var storage = { mem1: configured, mem2: configured, mem3: configured, ME: { used: 0, total: 0 }, SM: { used: 0, total: 0 } };
+	var lines = String(result.response || '').split(/\r?\n/);
+	var entries = [];
+
+	for (var i = 0; i < lines.length; i++) {
+		var marker = lines[i].indexOf('+CPMS:');
+		if (marker < 0) continue;
+		var body = lines[i].substring(marker + 6);
+		var triplet = /(?:^|,)\s*(?:"([^"]*)"|([A-Za-z][A-Za-z0-9_-]*))\s*,\s*(\d+)\s*,\s*(\d+)/g;
+		var match;
+		while ((match = triplet.exec(body)) !== null) {
+			var name = (match[1] || match[2] || '').toUpperCase();
+			if (!name) continue;
+			entries.push({ name: name, used: parseInt(match[3], 10) || 0, total: parseInt(match[4], 10) || 0 });
+		}
+		if (entries.length) break;
+	}
+
+	if (!entries.length) return storage;
+
+	storage.mem1 = entries[0].name;
+	storage.mem2 = entries[1] ? entries[1].name : entries[0].name;
+	storage.mem3 = entries[2] ? entries[2].name : storage.mem2;
+
+	entries.forEach(function(entry) {
+		var slot = (storage[entry.name] && typeof storage[entry.name] === 'object') ? storage[entry.name] : { used: 0, total: 0 };
+		if (entry.total > 0 || entry.used > 0) slot = { used: entry.used, total: entry.total };
+		storage[entry.name] = slot;
 	});
+
 	return storage;
 }
 
@@ -149,7 +180,13 @@ return L.Class.extend({
 		return callStorageGet(configSection || 'modem_1').then(function(result) { return result.status === 'error' ? { error: result.error } : { storage: parseStorage(result) }; });
 	},
 	setSmsStorage: function(configSection, mem1, mem2, mem3) {
-		return callStorageSet(configSection || 'modem_1', mem1, mem2, mem3 || mem2).then(function(result) { result.success = result.status !== 'error'; return result; });
+		// Only "success" means the modem accepted AT+CPMS.  "ready_degraded"
+		// (the apply step failed, e.g. the AT port was busy) and
+		// "pending_use_ubus" (not pushed yet) used to be reported as success.
+		return callStorageSet(configSection || 'modem_1', mem1, mem2, mem3 || mem2).then(function(result) {
+			result.success = result.status === 'success';
+			return result;
+		});
 	},
 	getSimSms: function(configSection) {
 		return listRaw(configSection || 'modem_1').then(function(result) { return { messages: result.msg || result.received || result.messages || [] }; });

@@ -212,7 +212,7 @@ msgstr "清除拨号日志"
 
 # Source: view/qmodem/config_advanced.js:670
 msgid "Click \"Scan Neighbor Cells\" to search for nearby cell towers"
-msgstr "点击“扫描邻区小区”以搜索附近基站"
+msgstr "点击“扫描邻区”搜索附近基站"
 
 # Source: view/qmodem/debug.js:177
 msgid "Click \"Send AT Command\" to execute"
@@ -236,7 +236,7 @@ msgstr "配置已保存"
 
 # Source: view/qmodem/config_advanced.js:698
 msgid "Configure cell lock parameters. You can manually enter values or use the \"Copy\" button from scanned cells."
-msgstr "配置小区锁定参数。可手动输入值，或从扫描的小区使用“复制”按钮。"
+msgstr "配置锁小区参数，可手动填写，也可用扫描结果里的“复制”按钮自动填入。"
 
 # Source: view/qmodem/config_advanced.js:347
 msgid "Configure network preference (5G/4G/3G priority). Changes may require modem restart."
@@ -482,7 +482,7 @@ msgstr "加载IMEI失败：%s"
 
 # Source: view/qmodem/sms.js:265
 msgid "Error loading SMS: "
-msgstr "加载短信失败："
+msgstr "加载短信出错："
 
 # Source: view/qmodem/config_advanced.js:71
 msgid "Error loading features: %s"
@@ -674,7 +674,7 @@ msgstr "全扫描完成"
 
 # Source: view/qmodem/settings.js:143
 msgid "Full scan error: "
-msgstr "全扫描错误："
+msgstr "全量扫描出错："
 
 # Source: view/qmodem/settings.js:136
 msgid "Full scan failed"
@@ -1162,7 +1162,7 @@ msgstr "PCIe扫描完成"
 
 # Source: view/qmodem/settings.js:97
 msgid "PCIe scan error: "
-msgstr "PCIe扫描错误："
+msgstr "PCIe 扫描出错："
 
 # Source: view/qmodem/settings.js:90
 msgid "PCIe scan failed"
@@ -1622,7 +1622,7 @@ msgstr "USB扫描完成"
 
 # Source: view/qmodem/settings.js:120
 msgid "USB scan error: "
-msgstr "USB扫描错误："
+msgstr "USB 扫描出错："
 
 # Source: view/qmodem/settings.js:113
 msgid "USB scan failed"
@@ -2358,7 +2358,7 @@ msgstr "下行带宽（载波聚合）"
 
 # Source: view/qmodem/settings.js:276
 msgid "Modem device removal failed: "
-msgstr "模组设备移除失败："
+msgstr "移除模组设备失败："
 
 # Source: view/qmodem/settings.js:271
 msgid "Modem device removed successfully"
@@ -2513,11 +2513,11 @@ msgstr "正在应用设置..."
 
 # Source: view/qmodem/sms.js
 msgid "Error loading SMS storage: "
-msgstr "加载短信存储时出错："
+msgstr "加载短信存储出错："
 
 # Source: view/qmodem/sms.js
 msgid "Error setting SMS storage: "
-msgstr "设置短信存储时出错："
+msgstr "设置短信存储出错："
 
 # Source: view/qmodem/sms.js
 msgid "Failed to get SMS storage"
@@ -2685,3 +2685,119 @@ msgstr "开机扫描延迟"
 
 msgid "Delay automatic USB and PCIe scans after the scanner is ready, in seconds."
 msgstr "扫描器就绪后延迟执行 USB 和 PCIe 自动扫描，单位为秒。"
+
+# Source: QModem zh_Hans 补全（2026-12-02）
+msgid "AT Probe Workers"
+msgstr "AT 探测线程数"
+
+# Source: QModem zh_Hans 补全（2026-12-02）
+msgid "Add Retry Delay"
+msgstr "添加重试间隔"
+
+# Source: QModem zh_Hans 补全（2026-12-02）
+msgid "Add Retry Max"
+msgstr "添加重试次数上限"
+
+# Source: QModem zh_Hans 补全（2026-12-02）
+msgid "Bridge Port"
+msgstr "桥接端口"
+
+# Source: QModem zh_Hans 补全（2026-12-02）
+msgid "Default bridge port for passthrough. Device-level bridge_port overrides this slot default."
+msgstr "透传使用的默认桥接端口。设备级 bridge_port 会覆盖此槽位的默认值。"
+
+# Source: QModem zh_Hans 补全（2026-12-02）
+msgid "Fast AT Timeout"
+msgstr "快速 AT 超时"
+
+# Source: QModem zh_Hans 补全（2026-12-02）
+msgid "Hotplug Add Delay"
+msgstr "热插拔添加延时"
+
+# Source: QModem zh_Hans 补全（2026-12-02）
+msgid "Model AT Timeout"
+msgstr "型号 AT 超时"
+
+# Source: QModem zh_Hans 补全（2026-12-02）
+msgid "Notice"
+msgstr "通知"
+
+# Source: QModem zh_Hans 补全（2026-12-02）
+msgid "Scan Log Level"
+msgstr "扫描日志级别"
+
+# Source: QModem zh_Hans 补全（2026-12-02）
+msgid "Scan Workers"
+msgstr "扫描线程数"
+
+# Source: QModem zh_Hans 补全（2026-12-02）
+msgid "Database with URC"
+msgstr "数据库（URC 触发）"
+
+# Source: QModem zh_Hans 补全（2026-12-02）
+msgid "Database with polling"
+msgstr "数据库（轮询）"
+
+# Source: QModem zh_Hans 补全（2026-12-02）
+msgid "Direct modem access"
+msgstr "直接访问模组"
+
+# Source: QModem zh_Hans 补全（2026-12-02）
+msgid "SMS Mode"
+msgstr "短信模式"
+
+# Source: QModem zh_Hans 补全（2026-12-02）
+msgid "SMS storage saved, but the modem rejected AT+CPMS. Check the AT port and apply again."
+msgstr "短信存储已保存，但模组拒绝了 AT+CPMS，请检查 AT 端口后重新应用。"
+
+# Source: QModem zh_Hans 补全（2026-12-02）
+msgid "SMS storage saved, it will be applied the next time the modem settings are pushed."
+msgstr "短信存储已保存，将在下次下发模组配置时生效。"
+
+# Source: QModem zh_Hans 补全（2026-12-02）
+msgid "Failed to apply lock cell configuration: %s"
+msgstr "应用锁小区配置失败：%s"
+
+# Source: QModem zh_Hans 补全（2026-12-02）
+msgid "Failed to set IMEI: %s"
+msgstr "设置 IMEI 失败：%s"
+
+# Source: QModem zh_Hans 补全（2026-12-02）
+msgid "Failed to set mode: %s"
+msgstr "设置工作模式失败：%s"
+
+# Source: QModem zh_Hans 补全（2026-12-02）
+msgid "Lock band applied for %s (%s). The radio is restarting and the dial service recovers in about 50-70 seconds."
+msgstr "已为 %s 应用锁定频段（%s）。射频正在重启，拨号服务约 50-70 秒后恢复。"
+
+# Source: QModem zh_Hans 补全（2026-12-02）
+msgid "Lock band configuration applied for %s (%s)"
+msgstr "已应用 %s 的锁定频段配置（%s）"
+
+# Source: QModem zh_Hans 补全（2026-12-02）
+msgid "Mode set to %s. Please reboot the modem."
+msgstr "已切换为 %s，请重启模组后生效。"
+
+# Source: QModem zh_Hans 补全（2026-12-02）
+msgid "Modem reported different bands for %s (%s), nothing was changed"
+msgstr "模组回读的 %s 频段为 %s，与请求不一致，未做修改"
+
+# Source: QModem zh_Hans 补全（2026-12-02）
+msgid "Network preference applied (%s). The radio was restarted and the dial service recovers automatically in about 50-70 seconds."
+msgstr "已应用网络优先级（%s）。射频已重启，拨号服务约 50-70 秒后自动恢复。"
+
+# Source: QModem zh_Hans 补全（2026-12-02）
+msgid "Network preference set successfully (%s)"
+msgstr "网络优先级设置成功（%s）"
+
+# Source: QModem zh_Hans 补全（2026-12-02）
+msgid "modem did not report lock state"
+msgstr "模组未回报锁定状态"
+
+# Source: QModem zh_Hans 补全（2026-12-02）
+msgid "no OK response"
+msgstr "未收到 OK 响应"
+
+# Source: QModem zh_Hans 补全（2026-12-02）
+msgid "none"
+msgstr "无"

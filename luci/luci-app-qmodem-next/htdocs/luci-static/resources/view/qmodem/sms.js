@@ -745,11 +745,19 @@ setSmsStorage: function(configSection, readingSelect, writingSelect, etcSelect) 
 		
 		if (result.success) {
 			ui.addNotification(null, E('p', _('SMS storage settings applied successfully')), 'info');
-			// Reload storage info to verify
-			self.loadSmsStorage(configSection, readingSelect, writingSelect, etcSelect);
+		} else if (result.status === 'ready_degraded') {
+			// The settings were written to UCI, but the modem did not accept
+			// AT+CPMS (busy AT port or command rejected).
+			ui.addNotification(null, E('p', _('SMS storage saved, but the modem rejected AT+CPMS. Check the AT port and apply again.')), 'error');
+		} else if (result.status === 'pending_use_ubus') {
+			ui.addNotification(null, E('p', _('SMS storage saved, it will be applied the next time the modem settings are pushed.')), 'warning');
 		} else {
 			ui.addNotification(null, E('p', _('Failed to set SMS storage')), 'error');
 		}
+
+		// Always re-read the modem so the page shows the real state, even when
+		// the apply step degraded.
+		self.loadSmsStorage(configSection, readingSelect, writingSelect, etcSelect);
 	}).catch(function(err) {
 		ui.hideModal();
 		ui.addNotification(null, E('p', _('Error setting SMS storage: ') + err.message), 'error');

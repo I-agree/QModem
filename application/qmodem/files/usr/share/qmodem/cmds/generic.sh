@@ -30,6 +30,24 @@ cmd_cfun_soft_reboot()
     at "$1" 'AT+CFUN=1,1'
 }
 
+#turn the radio off (CFUN=0)
+cmd_cfun_off()
+{
+    at "$1" 'AT+CFUN=0'
+}
+
+#turn the radio on (CFUN=1)
+cmd_cfun_on()
+{
+    at "$1" 'AT+CFUN=1'
+}
+
+#query network registration status
+cmd_cereg_query()
+{
+    at "$1" 'AT+CEREG?'
+}
+
 #query SMS storage configuration
 cmd_cpms_query()
 {

@@ -1282,13 +1282,170 @@ qmi_dial()
     done
 }
 
+# ---------------------------------------------------------------------------
+# "Auto" APN support for AT based dialing
+#
+# The LuCI APN field stores an empty value for "Auto Choose".  AT based
+# dialing, however, has to send a concrete APN: an empty APN either becomes
+# AT+CGDCONT=<cid>,"IP","" (rejected by the network) or is overwritten by a
+# hard-coded carrier guess.  These helpers materialise a usable APN instead.
+# ---------------------------------------------------------------------------
+
+# The user selected the automatic APN (empty / "auto" / "none" / "default").
+apn_is_auto()
+{
+    case "$(printf '%s' "${1:-}" | tr 'A-Z' 'a-z' | tr -d ' ')" in
+        ""|"auto"|"automatic"|"none"|"default") return 0 ;;
+    esac
+    return 1
+}
+
+# Only accept strings that can be a real APN, so a garbled AT reply never
+# ends up in AT+CGDCONT.
+apn_is_valid()
+{
+    [ -n "$1" ] || return 1
+    printf '%s' "$1" | grep -qE '^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$' || return 1
+    return 0
+}
+
+# APNs that belong to the given PLMN, most common first.  Used both to pick a
+# default and to recognise an APN that was already provisioned in the modem.
+apn_plmn_list()
+{
+    case "$1" in
+        46000|46002|46004|46007|46008|46020) echo "cmnet cmwap cmiot cmnbiot" ;;
+        46001|46006|46009|46010) echo "3gnet 3gwap uninet unicom" ;;
+        46003|46005|46011|46012|46014) echo "ctnet ctmap ctlte ctwap" ;;
+        46015) echo "cbnet" ;;
+        *) return 1 ;;
+    esac
+}
+
+# Current PLMN (MCC+MNC).  The IMSI of the inserted SIM is preferred: it
+# identifies the subscription the APN has to match and is read without
+# changing any modem state.  AT+COPS=3,2;+COPS? is only a fallback.
+apn_current_plmn()
+{
+    local imsi plmn
+    imsi=$(cmd_dial_cimi_query "$at_port" 2>/dev/null | tr -d '\r' | grep -oE '[0-9]{14,15}' | head -n 1)
+    if [ -n "$imsi" ]; then
+        plmn=$(printf '%s' "$imsi" | cut -c1-5)
+        if apn_plmn_list "$plmn" >/dev/null 2>&1; then
+            printf '%s\n' "$plmn"
+            return 0
+        fi
+        plmn=$(printf '%s' "$imsi" | cut -c1-6)
+        if apn_plmn_list "$plmn" >/dev/null 2>&1; then
+            printf '%s\n' "$plmn"
+            return 0
+        fi
+    fi
+    cmd_dial_cops_numeric_query "$at_port" 2>/dev/null | tr -d '\r' \
+        | sed -n 's/.*+COPS:[[:space:]]*[0-9]*,[0-9]*,"\([0-9]\{5,6\}\)".*/\1/p' \
+        | head -n 1
+}
+
+# APN advertised by the network (+CGNAPN, TS 27.007).  Optional command: a
+# modem that does not implement it answers ERROR and we fall through.
+apn_from_network()
+{
+    local raw value
+    raw=$(cmd_dial_cgnap_query "$at_port" 2>/dev/null | tr -d '\r')
+    printf '%s\n' "$raw" | grep -q '+CGNAPN:' || return 1
+    value=$(printf '%s\n' "$raw" | grep '+CGNAPN:' | head -n 1 \
+        | sed -n 's/.*+CGNAPN:[^"]*"\([^"]*\)".*/\1/p')
+    apn_is_valid "$value" || return 1
+    printf '%s\n' "$value"
+}
+
+# APN already stored in one of the modem's PDP contexts.  A context that
+# matches the configured cid wins, otherwise the first non empty one is used.
+apn_from_contexts()
+{
+    local raw cid value preferred="" fallback=""
+    raw=$(cmd_dial_cgdcont_query "$at_port" 2>/dev/null | tr -d '\r')
+    printf '%s\n' "$raw" | grep -q '+CGDCONT:' || return 1
+    while read -r cid value; do
+        [ -n "$cid" ] || continue
+        apn_is_valid "$value" || continue
+        [ -z "$fallback" ] && fallback="$value"
+        [ "$cid" = "$pdp_index" ] && [ -z "$preferred" ] && preferred="$value"
+    done <<EOF
+$(printf '%s\n' "$raw" | sed -n 's/.*+CGDCONT:[[:space:]]*\([0-9]\{1,3\}\)[[:space:]]*,[[:space:]]*"[^"]*"[[:space:]]*,[[:space:]]*"\([^"]*\)".*/\1 \2/p')
+EOF
+    [ -n "$preferred" ] && { printf '%s\n' "$preferred"; return 0; }
+    [ -n "$fallback" ] && { printf '%s\n' "$fallback"; return 0; }
+    return 1
+}
+
+# Turn the empty "Auto" selection into a real APN.
+resolve_auto_apn()
+{
+    local resolved plmn candidates context now
+    apn_is_auto "$apn" || return 0
+
+    # Every dial retry would otherwise pay for three extra AT round trips on a
+    # link that is already broken; retry the probe once a minute instead.
+    now=$(date +%s)
+    if [ $((now - ${apn_auto_last_try:-0})) -lt 60 ]; then
+        return 0
+    fi
+    apn_auto_last_try=$now
+
+    resolved=$(apn_from_network) || resolved=""
+    if [ -n "$resolved" ]; then
+        apn="$resolved"
+        m_debug "auto apn: using network provided apn $apn"
+        return 0
+    fi
+
+    plmn=$(apn_current_plmn) || plmn=""
+    context=$(apn_from_contexts) || context=""
+    candidates=$(apn_plmn_list "$plmn") || candidates=""
+
+    if [ -n "$plmn" ]; then
+        # Keep an APN the modem already holds when it belongs to this operator
+        # (IoT / private APNs are often provisioned that way and are not
+        # derivable from the PLMN), otherwise fall back to the known default.
+        if [ -n "$context" ]; then
+            for candidate in $candidates; do
+                if [ "$candidate" = "$context" ]; then
+                    apn="$context"
+                    m_debug "auto apn: reusing provisioned apn $apn (plmn $plmn)"
+                    return 0
+                fi
+            done
+        fi
+        if [ -n "$candidates" ]; then
+            set -- $candidates
+            apn="$1"
+            m_debug "auto apn: using operator default $apn (plmn $plmn)"
+            return 0
+        fi
+    fi
+
+    if [ -n "$context" ]; then
+        apn="$context"
+        m_debug "auto apn: reusing provisioned apn $apn"
+        return 0
+    fi
+
+    m_debug "auto apn: unresolved, the modem's current PDP context is kept"
+    return 0
+}
+
 at_dial()
 {
     if [ -z "$pdp_type" ];then
         pdp_type="IP"
     fi
+    resolve_auto_apn
     [ -n "$apn" ] && apn_append=",\"$apn\"" || apn_append=""
     local at_command='AT+COPS=0,0'
+    cgdcont_command=""
+    ppp_auth_command=""
+    nat_cfg=""
     tmp=$(cmd_dial_command "${at_port}" "${at_command}")
     pdp_type=$(echo $pdp_type | tr 'a-z' 'A-Z')
     case $manufacturer in
@@ -1332,16 +1489,24 @@ at_dial()
                     fi
                     ;;
                 "mediatek")
-                    # delay=3
-                    # [ "$apn" = "auto" ] || [ -z "$apn" ] && apn="cbnet"
+                    # FM350-GL keeps the legacy pdp_index=3 for users that
+                    # already created it; the extra settle delay is still
+                    # needed there, but a hard-coded APN is not: it used to
+                    # force cbnet over any operator (China Mobile included).
                     if [ "$pdp_index" = "3" ];then
                         delay=3
-                        [ "$apn" = "auto" ] || [ -z "$apn" ] && apn="cbnet"
-                        m_debug "Due to a historical issue (https://github.com/FUjr/QModem/issues/179#issuecomment-3968653343), the fm350 pdp_index was incorrectly set to 3, which caused dialing to work but remain unstable. In version 2026.2.27, we have fixed this issue."
-                        m_debug "To avoid unexpectedly removing legacy configuration files, we applied additional handling to ensure consistent behavior with previous versions. However, if you see this message, please manually set the pdp_index to 0. We apologize for any inconvenience caused."
+                        m_debug "fm350 legacy pdp_index=3 detected, consider clearing PDP Context Index (issue #179)"
                     fi
                     at_command="AT+CGACT=1,$pdp_index"
-                    cgdcont_command="AT+CGDCONT=$pdp_index,\"$pdp_type\",\"$apn\""
+                    if [ -n "$apn" ];then
+                        cgdcont_command="AT+CGDCONT=$pdp_index,\"$pdp_type\",\"$apn\""
+                    else
+                        # Never send AT+CGDCONT=<cid>,"<type>","" - the empty
+                        # APN makes every activation fail.  Keep the context
+                        # the modem already has instead.
+                        cgdcont_command=""
+                        m_debug "auto apn: no apn available, keeping modem PDP context $pdp_index"
+                    fi
                     ;;
                 "lte")
                     at_command="AT+GTRNDIS=1,$pdp_index"
@@ -1470,7 +1635,7 @@ at_dial()
         	umbim -d $mbim_port connect 0 --apn $apn
 		 	;;
 		*)
-			cmd_dial_command "${at_port}" "${cgdcont_command}"
+			[ -n "$cgdcont_command" ] && cmd_dial_command "${at_port}" "${cgdcont_command}"
             [ -n "$ppp_auth_command" ] && cmd_dial_command "${at_port}" "$ppp_auth_command"
             [ -n "$nat_cfg" ] && cmd_dial_command "${at_port}" "$nat_cfg"
 			cmd_dial_command "${at_port}" "$at_command"

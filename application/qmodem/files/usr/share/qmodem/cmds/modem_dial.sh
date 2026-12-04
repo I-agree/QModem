@@ -12,3 +12,6 @@ cmd_dial_cgpaddr() { at "$1" "AT+CGPADDR=$2"; }
 cmd_dial_cops_numeric_query() { at "$1" 'AT+COPS=3,2;+COPS?'; }
 cmd_dial_cnmp_query() { at "$1" 'AT+CNMP?'; }
 cmd_dial_gtdns() { at "$1" "AT+GTDNS=$2"; }
+cmd_dial_cgdcont_query() { at "$1" 'AT+CGDCONT?'; }
+cmd_dial_cgnap_query() { at "$1" 'AT+CGNAPN'; }
+cmd_dial_cimi_query() { at "$1" 'AT+CIMI'; }
