@@ -1,0 +1,62 @@
+#!/usr/bin/env sh
+# /etc/hotplug.d/usb/99-qmodem-lockband
+#
+# 锁频补刀 + 标记清理。真正的“先锁频后拨号”由两个地方保证：
+#   1) qmodem_network 的 _dial：有锁频配置时，拨号实例先用 lockband_apply.sh 锁频再 exec 拨号
+#   2) 本脚本：不拨号的场景（用户关了自动拨号）或模组重新插拔时，后台补一次
+#
+# 只做两件事：
+#   usb remove → 模组断电重插后 GTACT 会丢，清掉本次启动的完成/失败标记，让下一次 add 重新处理
+#   usb add    → conf 里有该 section 且还没标记过，就后台跑一个 lockband_apply.sh（不阻塞 hotplug）
+
+CONF=${LOCKBAND_CONF:-/etc/qmodem/lockband.conf}
+WATCHED=${LOCKBAND_WATCHED:-/tmp/.qmodem_lockband_watched}
+APPLY=${LOCKBAND_APPLY:-/usr/share/qmodem/lockband_apply.sh}
+
+log() { logger -t qmodem_lockband "$*"; }
+up() { cut -d. -f1 /proc/uptime 2>/dev/null || echo 0; }
+
+case "$ACTION" in
+    remove)
+        rm -f /tmp/.qmodem_lockband_*.done /tmp/.qmodem_lockband_*.failed
+        rm -rf "$WATCHED"
+        # 模组掉线时，之前那个 worker 还在操作已经失效的 AT 口、并且仍持着
+        # /tmp/.qmodem_lockband.lock。不清理它，重新枚举后的新 worker 会卡在
+        # "waiting for another instance" 直到旧 worker 自己超时，白白多等十几秒。
+        # 拨号门的实例 exec 后 cmdline 已是 modem_dial.sh，不会被这里误杀。
+        if command -v pkill >/dev/null 2>&1; then
+            pkill -f "$APPLY" 2>/dev/null
+        else
+            for pid in $(pidof sh 2>/dev/null); do
+                grep -q "$APPLY" "/proc/$pid/cmdline" 2>/dev/null && kill "$pid" 2>/dev/null
+            done
+        fi
+        rm -rf /tmp/.qmodem_lockband.lock
+        log "t=+$(up)s usb remove: lockband marks cleared"
+        exit 0
+        ;;
+    add) ;;
+    *) exit 0 ;;
+esac
+
+[ -r "$CONF" ] || exit 0
+
+# 同一设备的每个 USB 接口都会触发一次 add，只处理第一次
+mkdir "$WATCHED" 2>/dev/null || exit 0
+
+spawned=0
+while IFS='|' read -r sec cls bands; do
+    [ -n "$sec" ] || continue
+    [ -f "/tmp/.qmodem_lockband_${sec}.done" ] && continue
+    [ -f "/tmp/.qmodem_lockband_${sec}.failed" ] && continue
+    log "t=+$(up)s usb add: replay $sec in background"
+    if command -v setsid >/dev/null 2>&1; then
+        ( setsid /bin/sh "$APPLY" "$sec" </dev/null >/dev/null 2>&1 & )
+    else
+        ( /bin/sh "$APPLY" "$sec" </dev/null >/dev/null 2>&1 & )
+    fi
+    spawned=1
+done < "$CONF"
+
+[ "$spawned" = 1 ] || exit 0
+exit 0

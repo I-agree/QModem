@@ -103,8 +103,26 @@ _update_modem()
 
 _dial()
 {
+    # 开机早期模组还没枚举时 QModem 会拿保存的配置提前拨号，必然失败并伴随一串
+    # "Stop Dial and Hang"。AT 口节点不在就直接跳过，等扫描器 commit 触发 reload 再拨。
+    ap=$(uci -q get "qmodem.$1.override_at_port")
+    [ -n "$ap" ] || ap=$(uci -q get "qmodem.$1.at_port")
+    if [ -z "$ap" ] || [ ! -e "$ap" ]; then
+        logger -t qmodem_network "Modem $1 not present (${ap:-no at_port}), skip dial"
+        return 0
+    fi
     procd_open_instance "modem_$1"
-    procd_set_param command "/usr/share/qmodem/modem_dial.sh" "$1" dial
+    # 拨号门：这台 modem 有锁频配置、且本次启动还没处理过 → 先锁频，再拨号
+    # 没有锁频配置 / 已经处理过 → 走原来的拨号脚本，行为与上游一致
+    if grep -q "^$1|" "${LOCKBAND_CONF:-/etc/qmodem/lockband.conf}" 2>/dev/null &&
+       [ ! -f "/tmp/.qmodem_lockband_$1.done" ] &&
+       [ ! -f "/tmp/.qmodem_lockband_$1.failed" ] &&
+       [ -x "${LOCKBAND_APPLY:-/usr/share/qmodem/lockband_apply.sh}" ]; then
+        procd_set_param command "${LOCKBAND_APPLY:-/usr/share/qmodem/lockband_apply.sh}" "$1" dial
+        logger -t qmodem_network "Modem $1 Dial gated by lockband"
+    else
+        procd_set_param command "/usr/share/qmodem/modem_dial.sh" "$1" dial
+    fi
     procd_set_param respawn 120 15 10
     procd_close_instance
     logger -t qmodem_network "Modem $1 Start Dial Now"
@@ -112,6 +130,14 @@ _dial()
 
 _hang()
 {
+    # 没有在跑的实例、也没有残留的连接状态时，直接返回：
+    # 开机早期那些“空挂”不再刷 Stop Dial and Hang
+    hang_inst=$(_procd_ubus_call list 2>/dev/null | jq -r ".$service.instances.modem_$1" 2>/dev/null)
+    if [ "$hang_inst" = "null" ] &&
+       [ ! -f "$MODEM_RUNDIR/${1}_dir/backend.json" ] &&
+       [ ! -f "$MODEM_RUNDIR/${1}_dir/ipv4.json" ]; then
+        return 0
+    fi
     (
         mkdir -p "$MODEM_RUNDIR/${1}_dir"
         exec 9>"$MODEM_RUNDIR/${1}_dir/event.lock"; flock -x 9

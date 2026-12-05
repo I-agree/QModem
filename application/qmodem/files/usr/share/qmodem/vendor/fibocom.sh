@@ -550,6 +550,37 @@ set_mode()
     json_add_boolean "set_mode_success" "$set_mode_ok"
 }
 
+# 把当前 AT+GTACT 的真实状态写成一行快照：section|act|UMTS码|LTE码|NR码
+# 制式(act)在模组 NV 里能跨断电保留，频段列表只存活于运行态；快照让开机重放
+# 只需比对，不一致才下发一次，避免每次启动都白付一次重新注册（12~15 秒）。
+# 参数 force=1：没有旧行也写（用户应用锁频时用）；否则只在已有快照时更新。
+fibocom_lockband_snapshot_refresh()
+{
+    local conf=/etc/qmodem/lockband.conf
+    local cur act u l n line old force
+    force="$1"
+    [ -n "${config_section:-}" ] || return 0
+    [ "$force" = "1" ] || [ -f "$conf" ] || return 0
+    [ "$force" = "1" ] || grep -q "^${config_section}|" "$conf" 2>/dev/null || return 0
+    cur=$(cmd_gtact_query "$at_port" 2>/dev/null)
+    act=$(printf '%s' "$cur" | fibocom_gtact_rat)
+    [ -n "$act" ] || return 0
+    umts_bands=""
+    lte_bands=""
+    nr_bands=""
+    fibocom_gtact_parse_current_bands "$cur"
+    u="$umts_bands"
+    l="$lte_bands"
+    n="$nr_bands"
+    mkdir -p /etc/qmodem 2>/dev/null
+    line="${config_section}|${act}|${u}|${l}|${n}"
+    old=$(grep -m1 "^${config_section}|" "$conf" 2>/dev/null)
+    [ "$old" = "$line" ] && return 0
+    grep -v "^${config_section}|" "$conf" > "$conf.tmp" 2>/dev/null
+    printf '%s\n' "$line" >> "$conf.tmp" 2>/dev/null
+    mv "$conf.tmp" "$conf" 2>/dev/null
+}
+
 # Read the first RAT value independently of spacing and serial CRLF framing.
 fibocom_gtact_rat()
 {
@@ -691,6 +722,8 @@ set_network_prefer_nr()
                 prefer_try=$((prefer_try + 1))
             done
             [ "$prefer_now" = "$prefer_want" ] && network_prefer_ok=1 || network_prefer_ok=0
+            # 制式偏好变了 act 也会变：已有快照就同步更新，否则开机重放会把旧 act 写回去
+            [ "$network_prefer_ok" = "1" ] && fibocom_lockband_snapshot_refresh
             radio_restarted=1
             # CFUN 周期 + 等驻网 + 重拨全部放后台执行。原来这里是同步阻塞
             # （最多 20 多秒），前端 rpc 会先超时，于是"应用成功却报 XHR timeout"。
@@ -1303,6 +1336,10 @@ set_lockband()
             set_lockband_nr
             ;;
     esac
+    # 锁频成功后落盘快照：section|act|UMTS码|LTE码|NR码（内容没变不写盘，省 eMMC）
+    if [ "${lockband_ok:-0}" = "1" ]; then
+        fibocom_lockband_snapshot_refresh 1
+    fi
     json_add_object "result"
     [ -n "$set_lockband_command" ] && json_add_string "command" "$set_lockband_command"
     json_add_string "set_lockband" "$res"
@@ -1373,6 +1410,11 @@ set_lockband_nr()
         set_lockband_command=""
         lockband_ok=0
         applied_bands=""
+        # 用户清空了频段 = 取消锁频，顺手把持久化行删掉，否则开机重放会拿旧值反复失败
+        if [ -n "${config_section:-}" ] && [ -f /etc/qmodem/lockband.conf ]; then
+            grep -v "^${config_section}|" /etc/qmodem/lockband.conf > /etc/qmodem/lockband.conf.tmp 2>/dev/null
+            mv /etc/qmodem/lockband.conf.tmp /etc/qmodem/lockband.conf 2>/dev/null
+        fi
         return
     fi
 
@@ -1385,7 +1427,7 @@ set_lockband_nr()
         # 读回核对：模组可能接受命令却忽略频段段，不能只凭 OK 报成功
         # （先读回，射频周期放在后台，避免 rpc 超时）；最多重试 3 次等模组状态落盘
         lockband_try=0
-        while [ "$lockband_try" -lt 3 ]; do
+        while [ "$lockband_try" -lt 2 ]; do
             readback=$(cmd_gtact_query "$at_port" 2>/dev/null | grep "+GTACT:" | head -n1)
             umts_bands=""; lte_bands=""; nr_bands=""
             fibocom_gtact_parse_current_bands "$readback"
@@ -1405,26 +1447,75 @@ set_lockband_nr()
         done
         if [ "$platform" = "mediatek" ]; then
             radio_restarted=1
-            (
-                sleep 1
-                cmd_cfun_off "$at_port" >/dev/null 2>&1
-                sleep 3
-                cmd_cfun_on "$at_port" >/dev/null 2>&1
-                reg_wait=0
-                while [ "$reg_wait" -lt 15 ]; do
-                    # 1 秒一探，一驻网就立刻重拨（原来 2 秒×10，最坏白等 20 秒）
-                    reg_state=$(cmd_cereg_query "$at_port" 2>/dev/null | tr -d '\r' \
-                        | grep -m1 '+CEREG:' | sed 's/.*:[[:space:]]*//')
-                    case "$reg_state" in
-                        0,1*|0,5*) break ;;
-                    esac
-                    sleep 1
-                    reg_wait=$((reg_wait + 1))
-                done
-                /etc/init.d/qmodem_network restart >/dev/null 2>&1
-            ) >/dev/null 2>&1 &
+            if [ "${QMODEM_LOCKBAND_SYNC:-0}" = "1" ]; then
+                # 同步模式：给“拨号门”用。射频重启 + 等驻网在这里跑完，
+                # 由调用方（lockband_apply.sh）接着拨号；不再 qmodem_network restart，
+                # 否则拨号会被这条 restart 打断，出现二次拨号。
+                if [ "${QMODEM_LOCKBAND_FAST:-0}" = "1" ]; then
+                    # 快路径：模组还没 attach，GTACT 会被下一次 attach 直接采用，
+                    # 不必再 CFUN 周期（省掉重新驻网的 10~15 秒，开机速度回到原来）
+                    radio_restarted=0
+                elif [ "${QMODEM_LOCKBAND_LAZY:-0}" = "1" ]; then
+                    # 懒重建：GTACT 写入后模组会自己掉网再挂回来，若它能在几秒内
+                    # 自己恢复，就省掉 CFUN 周期（连带省掉 RNDIS 网卡重建）。
+                    # 只认"先看到掉网、再看到驻网"这次真实的重挂，避免把 GTACT
+                    # 之前那条陈旧的 +CEREG 当成已恢复（否则锁频看似成功实际没生效）。
+                    lazy=0
+                    lazy_max=${QMODEM_LOCKBAND_LAZY_WAIT:-6}
+                    seen_drop=0
+                    while [ "$lazy" -lt "$lazy_max" ]; do
+                        lazy_st=$(cmd_cereg_query "$at_port" 2>/dev/null | tr -d '\r' \
+                            | grep -m1 '+CEREG:' | sed 's/.*:[[:space:]]*//')
+                        case "$lazy_st" in
+                            0,1*|0,5*)
+                                if [ "$seen_drop" = "1" ]; then
+                                    radio_restarted=0
+                                    break
+                                fi
+                                ;;
+                            *)
+                                seen_drop=1
+                                ;;
+                        esac
+                        sleep 1
+                        lazy=$((lazy + 1))
+                    done
+                    if [ "$radio_restarted" != "0" ]; then
+                        fibocom_lockband_radio_cycle "$at_port"
+                    fi
+                    [ "${radio_restarted:-0}" = "0" ] || radio_restarted=1
+                else
+                    fibocom_lockband_radio_cycle "$at_port"
+                fi
+            else
+                (
+                    fibocom_lockband_radio_cycle "$at_port"
+                    /etc/init.d/qmodem_network restart >/dev/null 2>&1
+                ) >/dev/null 2>&1 &
+            fi
         fi
     fi
+}
+
+# mediatek 锁频后的射频重启 + 等驻网（原 set_lockband 内联逻辑抽出来，供同步/异步两条路径共用）
+fibocom_lockband_radio_cycle()
+{
+    local port="$1" reg_state reg_wait
+    sleep 1
+    cmd_cfun_off "$port" >/dev/null 2>&1
+    sleep 3
+    cmd_cfun_on "$port" >/dev/null 2>&1
+    reg_wait=0
+    while [ "$reg_wait" -lt 15 ]; do
+        # 1 秒一探，一驻网就返回（原来 2 秒×10，最坏白等 20 秒）
+        reg_state=$(cmd_cereg_query "$port" 2>/dev/null | tr -d '\r' \
+            | grep -m1 '+CEREG:' | sed 's/.*:[[:space:]]*//')
+        case "$reg_state" in
+            0,1*|0,5*) break ;;
+        esac
+        sleep 1
+        reg_wait=$((reg_wait + 1))
+    done
 }
 
 set_lockband_lte()
@@ -1726,7 +1817,7 @@ get_rxlev()
     case $1 in
         "GSM") rxlev=$(($2-110)) ;;
         "WCDMA") rxlev=$(($2-121)) ;;
-        "LTE") rxlev=$(($2-141)) ;;
+        "LTE") rxlev=$(($2-140)) ;;
         "NR") rxlev=$(($2-157)) ;;
 	esac
     echo "$rxlev"
@@ -1739,7 +1830,7 @@ get_rsrp()
 {
     local rsrp
     case $1 in
-        "LTE") rsrp=$(($2-141)) ;;
+        "LTE") rsrp=$(($2-140)) ;;
         "NR") rsrp=$(($2-157)) ;;
 	esac
     echo "$rsrp"
@@ -1752,7 +1843,7 @@ get_rsrq()
 {
     local rsrq
     case $1 in
-        "LTE") rsrq=$(awk "BEGIN{ printf \"%.2f\", $2 * 0.5 - 20 }" | sed 's/\.*0*$//') ;;
+        "LTE") rsrq=$(awk "BEGIN{ printf \"%.2f\", $2 * 0.5 - 19.5 }" | sed 's/\.*0*$//') ;;
         "NR") rsrq=$(awk -v num="$2" "BEGIN{ printf \"%.2f\", (num+1) * 0.5 - 44 }" | sed 's/\.*0*$//') ;;
 	esac
     echo "$rsrq"
@@ -1798,7 +1889,7 @@ cell_info()
     #RSSI（信号强度指示）
     rssi_num=$(echo $csqinfo | awk -F',' '{print $1}')
     rssi=$(get_rssi $rssi_num)
-    [ -n "$rssi" ] && rssi_actual=$(printf "%.1f" $(echo "$rssi / 10" | bc -l 2>/dev/null))
+    [ -n "$rssi" ] && [ "$rssi" != "unknown" ] && rssi_actual="$rssi"
     ca_count=1
     scc_pci=""
     scc_arfcn=""
@@ -1954,7 +2045,8 @@ cell_info()
                     ul_bandwidth_num=$(echo "$response" | awk -F',' '{print $10}')
                     lte_ul_bandwidth=$(get_bandwidth "LTE" ${ul_bandwidth_num})
                     lte_dl_bandwidth="$lte_ul_bandwidth"
-                    lte_rssnr=$(echo "$response" | grep "," | head -n1 | awk -F',' '{print $11}')
+                    lte_rssnr_num=$(echo "$response" | grep "," | head -n1 | awk -F',' '{print $11}')
+                    lte_rssnr=$(get_rssnr ${lte_rssnr_num})
                     lte_rxlev_num=$(echo "$response" | awk -F',' '{print $12}')
                     lte_rxlev=$(get_rxlev "LTE" ${lte_rxlev_num})
                     lte_rsrp_num=$(echo "$response" | awk -F',' '{print $13}')
@@ -2113,11 +2205,12 @@ get_current_band()
             "LTE-NR")
                 case "$(echo "$line" | awk -F',' '{print $2}')" in
                     "4")
+                        # 同上：EN-DC 的 LTE 腿也用十进制
                         qmodem_add_current_band_cell "pcc" "LTE" \
                             "$(get_band "LTE" "$(echo "$line" | awk -F',' '{print $9}')")" \
-                            "$(fibocom_hex_to_dec "$(echo "$line" | awk -F',' '{print $7}')")" \
+                            "$(fibocom_num "$(echo "$line" | awk -F',' '{print $7}')")" \
                             "EARFCN" \
-                            "$(fibocom_hex_to_dec "$(echo "$line" | awk -F',' '{print $8}')")" \
+                            "$(fibocom_num "$(echo "$line" | awk -F',' '{print $8}')")" \
                             "$(get_bandwidth "LTE" "$(echo "$line" | awk -F',' '{print $10}')")" \
                             "$(get_bandwidth "LTE" "$(echo "$line" | awk -F',' '{print $10}')")" \
                             ""
@@ -2136,11 +2229,12 @@ get_current_band()
                 continue
                 ;;
             "LTE"|"eMTC"|"NB-IoT")
+                # +GTCCINFO 的 EARFCN/PCI 是 ASCII 十进制（如 1550/425），按十六进制解会得到 5456/1061
                 qmodem_add_current_band_cell "pcc" "LTE" \
                     "$(get_band "LTE" "$(echo "$line" | awk -F',' '{print $9}')")" \
-                    "$(fibocom_hex_to_dec "$(echo "$line" | awk -F',' '{print $7}')")" \
+                    "$(fibocom_num "$(echo "$line" | awk -F',' '{print $7}')")" \
                     "EARFCN" \
-                    "$(fibocom_hex_to_dec "$(echo "$line" | awk -F',' '{print $8}')")" \
+                    "$(fibocom_num "$(echo "$line" | awk -F',' '{print $8}')")" \
                     "$(get_bandwidth "LTE" "$(echo "$line" | awk -F',' '{print $10}')")" \
                     "$(get_bandwidth "LTE" "$(echo "$line" | awk -F',' '{print $10}')")" \
                     ""
@@ -2331,4 +2425,3 @@ clear_usage_stats()
         json_add_boolean "result" 0
     fi
 }
-#（注：内容由AI生成）

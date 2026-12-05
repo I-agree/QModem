@@ -1049,12 +1049,14 @@ dial(){
         fi;;
     esac
     m_debug "modem_path=$modem_path,driver=$driver,interface=$interface_name,at_port=$at_port,using_sim_slot:$sim_slot,dns_list:$dns_list,bridge_enabled:$bridge_enabled,bridge_ports:$bridge_ports_selected,bridge_management_ip:$bridge_management_ip"
-    while [ "$dial_prepare" != 1 ] ; do
-        sleep 5
+    # 先判断再等待：原版是"先睡 5 秒再检查"，冷启动时模组其实已就绪，
+    # 这 5 秒纯属白等（实测 dial_log 里 42s 起进程、47s 才打印 sim ready）。
+    while [ "$dial_prepare" != 1 ]; do
         update_config
         [ "$state" != disabled ] && [ "$enable_dial" = 1 ] && [ "$global_dial" != 0 ] || return 1
         check_dial_prepare
         dial_prepare=$?
+        [ "$dial_prepare" = 1 ] || sleep 5
     done
     set_if || return 1
     export QMODEM_INTERFACE="$interface_name"
