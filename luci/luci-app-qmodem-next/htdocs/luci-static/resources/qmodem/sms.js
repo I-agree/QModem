@@ -162,8 +162,18 @@ return L.Class.extend({
 		return this.getReceivedHistory(modem).then(function(result) { return deleteMany(modem, result.messages.map(function(message) { return message.id; })); });
 	},
 	formatTimestamp: function(timestamp) {
-		var date = new Date(timestamp * 1000), now = new Date(), days = Math.floor((now - date) / 86400000);
-		if (days === 0) return String(date.getHours()).padStart(2, '0') + ':' + String(date.getMinutes()).padStart(2, '0');
+		var date = new Date(timestamp * 1000);
+		if (isNaN(date.getTime()))
+			return '-';
+
+		// 按"日历天"比较：23:59 收到、00:01 打开不该被算成昨天。
+		// 原来用 Math.floor((now - date) / 86400000) 按 24 小时块算，
+		// 而且时间戳比当前时间晚时会算出负数，落进 "days < 7" 分支，
+		// 结果把一条刚收到的短信显示成"周日"这种星期几。
+		var midnight = function(d) { return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(); };
+		var days = Math.round((midnight(new Date()) - midnight(date)) / 86400000);
+		if (days <= 0)
+			return String(date.getHours()).padStart(2, '0') + ':' + String(date.getMinutes()).padStart(2, '0');
 		if (days === 1) return _('Yesterday');
 		if (days < 7) return [ _('Sunday'), _('Monday'), _('Tuesday'), _('Wednesday'), _('Thursday'), _('Friday'), _('Saturday') ][date.getDay()];
 		return date.getFullYear() + '-' + String(date.getMonth() + 1).padStart(2, '0') + '-' + String(date.getDate()).padStart(2, '0');

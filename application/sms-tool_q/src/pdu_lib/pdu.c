@@ -322,6 +322,19 @@ pdu_encode(const char* service_center_number, const char* phone_number, const ch
 	return output_buffer_length;
 }
 
+// Decode the TP-Service-Centre-Time-Stamp time zone (3GPP TS 23.040 9.2.3.11):
+// quarters of an hour, semi-octet swapped, bit 3 of the low nibble carries the
+// sign.  Returns 0 (i.e. "no correction") for malformed values.
+static int DecodeTimeZoneSeconds(const unsigned char value)
+{
+	const int units = value >> 4;
+	const int tens = value & 0x07;
+	if (units > 9 || tens > 5)
+		return 0;
+	const int quarters = tens * 10 + units;
+	return (value & 0x08 ? -1 : 1) * quarters * 900;
+}
+
 int pdu_decode(const unsigned char* buffer, int buffer_length,
 	       time_t* output_sms_time,
 	       char* output_sender_phone_number, int sender_phone_number_size,
@@ -359,15 +372,22 @@ int pdu_decode(const unsigned char* buffer, int buffer_length,
 
 	const int sms_pid_start = sms_deliver_start + 3 + (buffer[sms_deliver_start + 1] + 1) / 2;
 
-	// Decode timestamp.
-	struct tm sms_broken_time;
+	// Decode timestamp.  The stamp carries the service centre *local* time
+	// plus its offset; decoding it with timegm() alone treats that wall clock
+	// as UTC, which pushed every message by the local timezone (in UTC+8 they
+	// landed 8 hours in the future, i.e. on the next weekday).
+	if (sms_pid_start + 8 >= buffer_length)
+		return -1;  // Buffer too small to hold the time zone octet.
+
+	struct tm sms_broken_time = {0};
 	sms_broken_time.tm_year = 100 + SwapDecimalNibble(buffer[sms_pid_start + 2]);
 	sms_broken_time.tm_mon  = SwapDecimalNibble(buffer[sms_pid_start + 3]) - 1;
 	sms_broken_time.tm_mday = SwapDecimalNibble(buffer[sms_pid_start + 4]);
 	sms_broken_time.tm_hour = SwapDecimalNibble(buffer[sms_pid_start + 5]);
 	sms_broken_time.tm_min  = SwapDecimalNibble(buffer[sms_pid_start + 6]);
 	sms_broken_time.tm_sec  = SwapDecimalNibble(buffer[sms_pid_start + 7]);
-	(*output_sms_time) = timegm(&sms_broken_time);
+	(*output_sms_time) = timegm(&sms_broken_time)
+	                   - DecodeTimeZoneSeconds(buffer[sms_pid_start + 8]);
 
 	const int sms_start = sms_pid_start + 2 + 7;
 	if (sms_start + 1 > buffer_length) return -1;  // Invalid input buffer.
