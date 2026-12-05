@@ -316,8 +316,48 @@ return view.extend({
 			ui.addNotification(null, E('p', _('Failed to save configuration: ') + err.message), 'error');
 		});
 	}
+
+	// 数字输入框的 change 只在失焦时才触发（点上下箭头算"立即失焦"），
+	// 手动敲完数字直接刷新页面或切页时这次输入根本没提交，看上去就是"保存了但刷新回原值"。
+	// 这里补 input 事件防抖自动保存，并先做范围校验，避免把 60 以下/空值送给后端被拒。
+	var intervalSaveTimer = null;
+
+	function intervalValid() {
+		var raw = String(pollIntervalInput.value || '');
+		var value = +raw;
+		return raw !== '' && isFinite(value) && value >= 60 && value <= 3600;
+	}
+
+	function intervalScheduleSave() {
+		if (!intervalValid()) {
+			pollIntervalInput.classList.add('cbi-input-invalid');
+			return;
+		}
+		pollIntervalInput.classList.remove('cbi-input-invalid');
+		if (intervalSaveTimer) clearTimeout(intervalSaveTimer);
+		intervalSaveTimer = setTimeout(function() {
+			intervalSaveTimer = null;
+			saveBackendConfig();
+		}, 400);
+	}
+
+	function intervalCommit() {
+		if (intervalSaveTimer) {
+			clearTimeout(intervalSaveTimer);
+			intervalSaveTimer = null;
+		}
+		if (!intervalValid()) {
+			pollIntervalInput.classList.add('cbi-input-invalid');
+			ui.addNotification(null, E('p', _('Poll interval must be between 60 and 3600 seconds')), 'error');
+			return;
+		}
+		pollIntervalInput.classList.remove('cbi-input-invalid');
+		saveBackendConfig();
+	}
+
 	smsModeSelect.addEventListener('change', saveBackendConfig);
-	pollIntervalInput.addEventListener('change', saveBackendConfig);
+	pollIntervalInput.addEventListener('input', intervalScheduleSave);
+	pollIntervalInput.addEventListener('change', intervalCommit);
 	smsAutoDeleteCheckbox.addEventListener('change', saveBackendConfig);
 
 	// Start polling for new messages

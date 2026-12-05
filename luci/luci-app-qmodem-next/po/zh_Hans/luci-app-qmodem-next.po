@@ -2204,6 +2204,10 @@ msgstr "自定义转发脚本路径。脚本将接收 SMS_SENDER、SMS_TIME、SM
 msgid "Poll Interval (seconds)"
 msgstr "轮询间隔（秒）"
 
+# Source: view/qmodem/sms.js
+msgid "Poll interval must be between 60 and 3600 seconds"
+msgstr "轮询间隔需在 60 到 3600 秒之间"
+
 # Source: view/qmodem/sms_forward.js:237
 msgid "Push Key"
 msgstr "推送密钥"
