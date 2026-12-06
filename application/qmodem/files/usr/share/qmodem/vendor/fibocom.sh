@@ -1527,6 +1527,143 @@ set_lockband_lte()
     res=$(cmd_gtact_set "$at_port" "$lock_band")
 }
 
+# 解析 +GTCCINFO 的单个小区行（NR / LTE 通用）
+# 字段布局（实测 FM350-GL，NR 与 LTE 一致）：
+#   $1 角色(1=服务小区 2=邻区) $2 RAT(4=LTE 9=NR) $3 MCC $4 MNC
+#   $5 TAC(十六进制) $6 CellID(十六进制) $7 ARFCN(十进制) $8 PCI(十进制)
+#   $9 Band 码 / 邻区为空   $10 带宽码   $11 SNR   $12 RSRP 码  $13 RSRP 码(重复)  $14 RSRQ 码
+#   -> 邻区没有 $9(空占位)与 $11，尾三个是 $10=RSRP $11=RSRP $12=RSRQ
+# 结果放到 n_tac/n_cellid/n_arfcn/n_pci/n_band/n_bw/n_rsrp/n_rsrq，空串表示"无/未知"。
+fibocom_neighbor_parse_line()
+{
+    local rat_type="$1"
+    local line="$2"
+    local nf tac cellid arfcn pci band_num bw_num rsrp_num rsrq_num
+    nf=$(echo "$line" | awk -F',' '{print NF}')
+    tac=$(fibocom_hex_to_dec "$(echo "$line" | awk -F',' '{print $5}')")
+    cellid=$(fibocom_hex_to_dec "$(echo "$line" | awk -F',' '{print $6}')")
+    arfcn=$(fibocom_num "$(echo "$line" | awk -F',' '{print $7}')")
+    pci=$(fibocom_num "$(echo "$line" | awk -F',' '{print $8}')")
+    band_num=$(echo "$line" | awk -F',' '{print $9}' | tr -d '\r" ')
+    # 服务小区/邻区的字段布局不同：服务小区 14 个字段(带 band/bw)，邻区 12 个(只有尾 3 个信号码)
+    # 字段数不足以判定时再看 $9 是不是合法频段码（LTE=100+B、NR=500+N 或 50NN）
+    serving_layout=0
+    if [ "$nf" -ge 14 ]; then
+        serving_layout=1
+    elif [ "$nf" -le 12 ]; then
+        serving_layout=0
+    elif fibocom_is_uint "$band_num"; then
+        if [ "$rat_type" = "NR" ]; then
+            [ "$band_num" -ge 500 ] && serving_layout=1
+        else
+            [ "$band_num" -ge 100 ] && serving_layout=1
+        fi
+    fi
+    # 字段含义以本仓库 cell_info() 的同一行解析为准（$11 RSSNR / $12 RxLev / $13 RSRP / $14 RSRQ）
+    if [ "$serving_layout" = "1" ]; then
+        # 服务小区：$9 频段码 $10 带宽码 $11 RSSNR $12 RxLev $13 RSRP $14 RSRQ
+        bw_num=$(echo "$line" | awk -F',' '{print $10}')
+        snr_num=$(echo "$line" | awk -F',' '{print $11}' | tr -d '\r" ')
+        rxlev_num=$(echo "$line" | awk -F',' '{print $12}' | tr -d '\r" ')
+        rsrp_num=$(echo "$line" | awk -F',' '{print $13}' | tr -d '\r" ')
+        rsrq_num=$(echo "$line" | awk -F',' '{print $14}' | tr -d '\r" ')
+    else
+        # 邻区：少一个 RSSNR 字段，尾巴是 $10 RxLev $11 RSRP $12 RSRQ
+        band_num=""
+        bw_num=""
+        snr_num=""
+        rxlev_num=$(echo "$line" | awk -F',' '{print $10}' | tr -d '\r" ')
+        rsrp_num=$(echo "$line" | awk -F',' '{print $11}' | tr -d '\r" ')
+        rsrq_num=$(echo "$line" | awk -F',' '{print $12}' | tr -d '\r" ')
+    fi
+
+    # 0xFFFF / 0xFFFFFFF 这类全 F 值是模组填的"未知"，不要当真值显示
+    case "$tac" in 65535|65534|268435455|"") tac="";; esac
+    case "$cellid" in 268435455|"") cellid="";; esac
+    # PCI 合法区间 0-503(LTE) / 0-1007(NR)，超范围就是解错了或模组乱填
+    if fibocom_is_uint "$pci"; then
+        if [ "$rat_type" = "NR" ]; then
+            [ "$pci" -gt 1007 ] && pci=""
+        else
+            [ "$pci" -gt 503 ] && pci=""
+        fi
+    fi
+
+    if [ -n "$band_num" ]; then
+        n_band=$(get_band "$rat_type" "$band_num")
+        n_band_src=""
+    else
+        # 邻区行模组不给 band，用 ARFCN 反推；NR 反推可能落在重叠区，标"推断"
+        n_band=$(fibocom_band_from_arfcn "$rat_type" "$arfcn")
+        if [ -n "$n_band" ] && [ "$rat_type" = "NR" ]; then
+            n_band_src="(推断)"
+        else
+            n_band_src=""
+        fi
+    fi
+    if [ -n "$bw_num" ]; then
+        n_bw=$(get_bandwidth "$rat_type" "$bw_num")
+    else
+        n_bw=""
+    fi
+    # 信号码的取值范围按 3GPP 定义校验，超范围说明是模组乱填（未测量的鬼小区）
+    if [ "$rat_type" = "NR" ]; then rsrp_max=127; rsrq_max=127; else rsrp_max=97; rsrq_max=34; fi
+    if fibocom_is_uint "$snr_num" && [ "$snr_num" -le 251 ]; then
+        n_snr=$(get_rssnr "$snr_num")
+    else
+        n_snr=""
+    fi
+    # 码值 0 表示"没有测量"（0 → -140dBm / -19.5dB 都是理论下限），按未知处理
+    if [ "$rsrp_num" = "0" ]; then rsrp_num=""; fi
+    if [ "$rsrq_num" = "0" ]; then rsrq_num=""; fi
+    if fibocom_is_uint "$rsrp_num" && [ "$rsrp_num" -le "$rsrp_max" ]; then
+        n_rsrp=$(get_rsrp "$rat_type" "$rsrp_num")
+    else
+        n_rsrp=""
+    fi
+    if fibocom_is_uint "$rsrq_num" && [ "$rsrq_num" -le "$rsrq_max" ]; then
+        n_rsrq=$(get_rsrq "$rat_type" "$rsrq_num")
+    else
+        n_rsrq=""
+    fi
+
+    # 邻区行的 TAC/CellID 都是全 F：模组扫到载波但没解出 SIB1，行内数据不可当真
+    # 服务小区行($1=1)不标，NSA 下 NR 腿本来就常没 TAC
+    if [ "$(echo "$line" | awk -F',' '{print $1}')" = "2" ] && [ -z "$tac" ] && [ -z "$cellid" ]; then
+        n_note="未识别(未解出TAC/CellID)"
+    else
+        n_note=""
+    fi
+
+    n_tac="$tac"
+    n_cellid="$cellid"
+    n_arfcn="$arfcn"
+    n_pci="$pci"
+}
+
+# 由 ARFCN 反推频段（模组在邻区行里不给 band 时用）
+# LTE: EARFCN 各频段区间互不重叠，可唯一确定；
+# NR: NR-ARFCN 大量重叠(n77 覆盖 n78 等)，按常见顺序取最窄匹配，页面标"推断"。
+fibocom_band_from_arfcn()
+{
+    local rat_type="$1" arfcn="$2"
+    fibocom_is_uint "$arfcn" || return
+    case "$rat_type" in
+        "LTE")
+            awk -v n="$arfcn" 'BEGIN{
+                split("1:0:599 2:600:1199 3:1200:1949 4:1950:2399 5:2400:2649 6:2650:2749 7:2750:3449 8:3450:3799 9:3800:4149 10:4150:4749 11:4750:4949 12:5010:5179 13:5180:5279 14:5280:5379 17:5730:5849 18:5850:5999 19:6000:6149 20:6150:6449 21:6450:6599 22:6600:7399 23:7500:7699 24:7700:8039 25:8040:8689 26:8690:9039 27:9040:9209 28:9210:9659 30:9770:9869 31:9870:9919 32:9920:10359 33:36000:36199 34:36200:36349 35:36350:36949 36:36950:37549 37:37550:37749 38:37750:38249 39:38250:38649 40:38650:39649 41:39650:41589 42:41590:43589 43:43590:45589 44:45590:46589 45:46590:46789 46:46790:54539 47:54540:55239 48:55240:56739 65:65536:66435 66:66436:67335 67:67336:67535 68:67536:67835 69:67836:68335 70:68336:68585 71:68586:68935", a, " ")
+                for(i in a){split(a[i], r, ":"); if(n >= r[2]+0 && n <= r[3]+0){print r[1]; exit}}
+            }'
+            ;;
+        "NR")
+            awk -v n="$arfcn" 'BEGIN{
+                split("78:620000:653333 77:653334:680000 79:693334:733333 41:499200:537999 38:514000:524000 40:460000:480000 48:636667:646666 1:422000:434000 3:361000:376000 5:173800:178800 8:185000:192000 20:158200:164200 28:151600:160600 7:524000:538000", a, " ")
+                for(i in a){split(a[i], r, ":"); if(n >= r[2]+0 && n <= r[3]+0){print r[1]; exit}}
+            }'
+            ;;
+    esac
+}
+
 get_neighborcell()
 {
     m_trace "Fibocom get neighborcell info"
@@ -1546,56 +1683,36 @@ get_neighborcell()
         case $line in
             "1,9"*|"2,9"*)
                 m_trace "NR line:$line"
-                tac=$(echo "$line" | awk -F',' '{print $5}')
-                cellid=$(echo "$line" | awk -F',' '{print $6}')
-                arfcn=$(echo "$line" | awk -F',' '{print $7}')
-                pci=$(echo "$line" | awk -F',' '{print $8}')
-                band_num=$(echo "$line" | awk -F',' '{print $9}')
-                ss_sinr=$(echo "$line" | awk -F',' '{print $10}')
-                rxlev=$(echo "$line" | awk -F',' '{print $11}')
-                ss_rsrp=$(echo "$line" | awk -F',' '{print $12}')
-                tac=$(fibocom_hex_to_dec "$tac")
-                cellid=$(fibocom_hex_to_dec "$cellid")
-                arfcn=$(fibocom_hex_to_dec "$arfcn")
-                pci=$(fibocom_hex_to_dec "$pci")
-                band=$(get_band "NR" "$band_num")
+                fibocom_neighbor_parse_line "NR" "$line"
                 json_select "NR"
                 json_add_object ""
-                json_add_string "tac" "$tac"
-                json_add_string "cellid" "$cellid"
-                json_add_string "arfcn" "$arfcn"
-                json_add_string "pci" "$pci"
-                json_add_string "band" "$band"
-                json_add_string "ss_sinr" "$ss_sinr"
-                json_add_string "rxlev" "$rxlev"
-                json_add_string "ss_rsrp" "$ss_rsrp"
+                json_add_string "tac" "$n_tac"
+                json_add_string "cellid" "$n_cellid"
+                json_add_string "arfcn" "$n_arfcn"
+                json_add_string "pci" "$n_pci"
+                json_add_string "band" "$n_band$n_band_src"
+                json_add_string "bandwidth" "$n_bw"
+                json_add_string "rsrp" "$n_rsrp"
+                json_add_string "rsrq" "$n_rsrq"
+                json_add_string "snr" "$n_snr"
+                json_add_string "状态" "$n_note"
                 json_close_object
                 json_select ".."
                 ;;
             "1,4"*|"2,4"*)
-                tac=$(echo "$line" | awk -F',' '{print $5}')
-                cellid=$(echo "$line" | awk -F',' '{print $6}')
-                arfcn=$(echo "$line" | awk -F',' '{print $7}')
-                pci=$(echo "$line" | awk -F',' '{print $8}')
-                bandwidth=$(echo "$line" | awk -F',' '{print $9}')
-                rxlev=$(echo "$line" | awk -F',' '{print $10}')
-                rsrp=$(echo "$line" | awk -F',' '{print $11}')
-                rsrq=$(echo "$line" | awk -F',' '{print $12}')
-                tac=$(fibocom_hex_to_dec "$tac")
-                cellid=$(fibocom_hex_to_dec "$cellid")
-                arfcn=$(fibocom_hex_to_dec "$arfcn")
-                pci=$(fibocom_hex_to_dec "$pci")
-                bandwidth=$(get_bandwidth "LTE" "$bandwidth")
+                fibocom_neighbor_parse_line "LTE" "$line"
                 json_select "LTE"
                 json_add_object ""
-                json_add_string "tac" "$tac"
-                json_add_string "cellid" "$cellid"
-                json_add_string "arfcn" "$arfcn"
-                json_add_string "pci" "$pci"
-                json_add_string "bandwidth" "$bandwidth"
-                json_add_string "rxlev" "$rxlev"
-                json_add_string "rsrp" "$rsrp"
-                json_add_string "rsrq" "$rsrq"
+                json_add_string "tac" "$n_tac"
+                json_add_string "cellid" "$n_cellid"
+                json_add_string "band" "$n_band$n_band_src"
+                json_add_string "arfcn" "$n_arfcn"
+                json_add_string "pci" "$n_pci"
+                json_add_string "bandwidth" "$n_bw"
+                json_add_string "rsrp" "$n_rsrp"
+                json_add_string "rsrq" "$n_rsrq"
+                json_add_string "snr" "$n_snr"
+                json_add_string "状态" "$n_note"
                 json_close_object
                 json_select ".."
                 ;;
@@ -1787,7 +1904,7 @@ get_bandwidth()
                 "10") bandwidth="80" ;;
                 "11") bandwidth="90" ;;
                 "12") bandwidth="100" ;;
-                "25"|"50"|"75"|"100"|"125"|"150"|"200"|"250"|"300"|"400"|"500") bandwidth=$((bandwidth_num / 5)) ;;
+                "25"|"50"|"75"|"100"|"125"|"150"|"200"|"250"|"300"|"400"|"450"|"500") bandwidth=$((bandwidth_num / 5)) ;;
                 *) bandwidth="$bandwidth_num" ;;
             esac
         ;;
@@ -2425,3 +2542,4 @@ clear_usage_stats()
         json_add_boolean "result" 0
     fi
 }
+#（注：内容由AI生成）
