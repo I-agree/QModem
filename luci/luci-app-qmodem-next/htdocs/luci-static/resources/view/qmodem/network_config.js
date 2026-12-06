@@ -259,7 +259,14 @@ return view.extend({
 	o = s.option(form.DummyValue, 'state', _('Status'));
 	o.cfgvalue = function(section_id) {
 		var state = uci.get('qmodem', section_id, 'state');
-		return state ? _(state.toUpperCase()) : _('Unknown');
+		if (!state) return _('Unknown');
+		var labels = {
+			'enabled': _('Enabled'),
+			'disabled': _('Disabled'),
+			'running': _('Running'),
+			'stopped': _('Stopped')
+		};
+		return labels[state.toLowerCase()] || state;
 	};
 
 	// Dial Log View Button

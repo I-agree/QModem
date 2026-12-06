@@ -3604,3 +3604,19 @@ msgstr ""
 #: view/qmodem/network_config.js:345
 msgid "quectel-CM will append the DNS server to the resolv.conf file by default.if you do not want to modify the resolv.conf file, please check this option."
 msgstr ""
+
+# Source: view/qmodem/network_config.js
+msgid "Disabled"
+msgstr ""
+
+# Source: view/qmodem/network_config.js
+msgid "Stopped"
+msgstr ""
+
+# Source: view/qmodem/sms.js
+msgid "These are modem-side storage areas (AT+CPMS mem1/mem2/mem3), not the router disk. Messages are read into the device database."
+msgstr ""
+
+# Source: view/qmodem/sms.js, view/qmodem/sms_conversation.js
+msgid "Failed to save timezone setting: "
+msgstr ""

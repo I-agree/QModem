@@ -5,6 +5,7 @@
 'require dom';
 'require qmodem.sms as smsService';
 'require qmodem.sms-address as smsAddress';
+'require uci';
 
 // Load CSS
 document.head.appendChild(E('link', {
@@ -14,18 +15,21 @@ document.head.appendChild(E('link', {
 }));
 
 return view.extend({
-	// Timezone offset setting utilities
+	// Timezone offset settings, persisted in /etc/config/qmodem (section "main")
 	getUtcOffsetSetting: function(type) {
-		// type: 'received' or 'sent'
-		var key = 'qmodem_sms_utc_offset_' + type;
-		var setting = localStorage.getItem(key);
-		return setting === 'true';
+		return type === 'received' ? !!this.tzReceived : !!this.tzSent;
 	},
 
 	setUtcOffsetSetting: function(type, enabled) {
-		// type: 'received' or 'sent'
-		var key = 'qmodem_sms_utc_offset_' + type;
-		localStorage.setItem(key, enabled ? 'true' : 'false');
+		var option = (type === 'received') ? 'sms_tz_received' : 'sms_tz_sent';
+		if (type === 'received')
+			this.tzReceived = enabled;
+		else
+			this.tzSent = enabled;
+		uci.set('qmodem', 'main', option, enabled ? '1' : '0');
+		uci.save().catch(function(err) {
+			ui.addNotification(null, E('p', _('Failed to save timezone setting: ') + err.message), 'error');
+		});
 	},
 
 	adjustTimestampForUtcOffset: function(timestamp, type) {
@@ -45,10 +49,16 @@ return view.extend({
 		var match = hash.match(/\/conversation\/([^\/\?#]+)/);
 		var contact = match ? decodeURIComponent(match[1]) : null;
 
+		var self = this;
 		return Promise.all([
 			smsService.getModems(),
-			Promise.resolve(contact)
-		]);
+			Promise.resolve(contact),
+			uci.load('qmodem').catch(function() {})
+		]).then(function(result) {
+			self.tzReceived = uci.get('qmodem', 'main', 'sms_tz_received') === '1';
+			self.tzSent = uci.get('qmodem', 'main', 'sms_tz_sent') === '1';
+			return result;
+		});
 	},
 
 	render: function(loadResult) {
@@ -106,7 +116,7 @@ return view.extend({
 			'type': 'checkbox',
 			'id': 'sms_utc_offset_received_checkbox'
 		});
-		if (self.getUtcOffsetSetting('received')) {
+		if (self.tzReceived) {
 			timezoneReceivedCheckbox.checked = true;
 		}
 		
@@ -127,7 +137,7 @@ return view.extend({
 			'type': 'checkbox',
 			'id': 'sms_utc_offset_sent_checkbox'
 		});
-		if (self.getUtcOffsetSetting('sent')) {
+		if (self.tzSent) {
 			timezoneSentCheckbox.checked = true;
 		}
 		
@@ -435,7 +445,12 @@ return view.extend({
 				return;
 			}
 
-			// Render messages
+			// Render messages in ascending order so the oldest stays on top
+			if (result.messages && result.messages.length > 1) {
+				result.messages.sort(function(a, b) {
+					return a.timestamp - b.timestamp;
+				});
+			}
 			self.renderMessages(messagesArea, result.messages || [], configSection);
 		}).catch(function(err) {
 			if (loadingDiv && loadingDiv.parentNode) {
@@ -472,6 +487,11 @@ return view.extend({
 							return a.timestamp - b.timestamp;
 						});
 					}
+				}
+				if (result.messages.length > 1) {
+					result.messages.sort(function(a, b) {
+						return a.timestamp - b.timestamp;
+					});
 				}
 				self.renderMessages(messagesArea, result.messages, configSection);
 			}

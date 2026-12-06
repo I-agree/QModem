@@ -5,6 +5,7 @@
 'require dom';
 'require qmodem.sms as smsService';
 'require qmodem.sms-address as smsAddress';
+'require uci';
 
 // Load CSS
 document.head.appendChild(E('link', {
@@ -14,18 +15,21 @@ document.head.appendChild(E('link', {
 }));
 
 return view.extend({
-	// Timezone offset setting utilities
+	// Timezone offset settings, persisted in /etc/config/qmodem (section "main")
 	getUtcOffsetSetting: function(type) {
-		// type: 'received' or 'sent'
-		var key = 'qmodem_sms_utc_offset_' + type;
-		var setting = localStorage.getItem(key);
-		return setting === 'true';
+		return type === 'received' ? !!this.tzReceived : !!this.tzSent;
 	},
 
 	setUtcOffsetSetting: function(type, enabled) {
-		// type: 'received' or 'sent'
-		var key = 'qmodem_sms_utc_offset_' + type;
-		localStorage.setItem(key, enabled ? 'true' : 'false');
+		var option = (type === 'received') ? 'sms_tz_received' : 'sms_tz_sent';
+		if (type === 'received')
+			this.tzReceived = enabled;
+		else
+			this.tzSent = enabled;
+		uci.set('qmodem', 'main', option, enabled ? '1' : '0');
+		uci.save().catch(function(err) {
+			ui.addNotification(null, E('p', _('Failed to save timezone setting: ') + err.message), 'error');
+		});
 	},
 
 	adjustTimestampForUtcOffset: function(timestamp, type) {
@@ -39,8 +43,27 @@ return view.extend({
 		return timestamp;
 	},
 
+	sortConversationMessages: function(conversations) {
+		if (!conversations) return;
+		conversations.forEach(function(conv) {
+			if (conv.messages && conv.messages.length > 1) {
+				conv.messages.sort(function(a, b) {
+					return a.timestamp - b.timestamp;
+				});
+			}
+		});
+	},
+
 	load: function() {
-		return smsService.getModems();
+		var self = this;
+		return Promise.all([
+			smsService.getModems(),
+			uci.load('qmodem').catch(function() {})
+		]).then(function(result) {
+			self.tzReceived = uci.get('qmodem', 'main', 'sms_tz_received') === '1';
+			self.tzSent = uci.get('qmodem', 'main', 'sms_tz_sent') === '1';
+			return result[0];
+		});
 	},
 
 	render: function(modems) {
@@ -88,7 +111,7 @@ return view.extend({
 			'type': 'checkbox',
 			'id': 'sms_utc_offset_received_checkbox'
 		});
-		if (self.getUtcOffsetSetting('received')) {
+		if (self.tzReceived) {
 			timezoneReceivedCheckbox.checked = true;
 		}
 		
@@ -109,7 +132,7 @@ return view.extend({
 			'type': 'checkbox',
 			'id': 'sms_utc_offset_sent_checkbox'
 		});
-		if (self.getUtcOffsetSetting('sent')) {
+		if (self.tzSent) {
 			timezoneSentCheckbox.checked = true;
 		}
 		
@@ -370,6 +393,7 @@ return view.extend({
 		var self = this;
 
 		smsService.listSms(configSection).then(function(result) {
+			self.sortConversationMessages(result.conversations);
 			// Adjust timestamps if UTC offset is enabled (based on message type)
 			if (result.conversations && result.conversations.length > 0) {
 				result.conversations.forEach(function(conv) {
@@ -413,6 +437,7 @@ return view.extend({
 		var self = this;
 		
 		smsService.listSms(configSection).then(function(result) {
+			self.sortConversationMessages(result.conversations);
 			if (!result.error && result.conversations) {
 				// Adjust timestamps if UTC offset is enabled (based on message type)
 				if (result.conversations.length > 0) {
@@ -748,6 +773,10 @@ loadSmsStorage: function(configSection, readingSelect, writingSelect, etcSelect)
 		
 		// Update all selects
 		[readingSelect, writingSelect, etcSelect].forEach(function(select) {
+			// Drop the "Loading..." placeholder now that real data arrived
+			var placeholder = select.querySelector('option[value="Loading"]');
+			if (placeholder) select.removeChild(placeholder);
+
 			var meOption = select.querySelector('option[value="ME"]');
 			var smOption = select.querySelector('option[value="SM"]');
 			

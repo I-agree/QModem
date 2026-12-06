@@ -2469,19 +2469,19 @@ msgstr "短信存储"
 
 # Source: view/qmodem/sms.js
 msgid "Reading Storage"
-msgstr "读取存储"
+msgstr "读取/删除存储"
 
 # Source: view/qmodem/sms.js
 msgid "Writing Storage"
-msgstr "写入存储"
+msgstr "发送存储"
 
 # Source: view/qmodem/sms.js
 msgid "Other Storage"
-msgstr "其他存储"
+msgstr "接收存储（新短信落点）"
 
 # Source: view/qmodem/sms.js
 msgid "Mobile Equipment (ME)"
-msgstr "移动设备(ME)"
+msgstr "模组内存(ME)"
 
 # Source: view/qmodem/sms.js
 msgid "SIM Card (SM)"
@@ -2805,3 +2805,23 @@ msgstr "未收到 OK 响应"
 # Source: QModem zh_Hans 补全（2026-12-02）
 msgid "none"
 msgstr "无"
+
+# Source: view/qmodem/sim_switch.js
+msgid "Slot %s"
+msgstr "卡槽 %s"
+
+# Source: view/qmodem/network_config.js
+msgid "Disabled"
+msgstr "已停用"
+
+# Source: view/qmodem/network_config.js
+msgid "Stopped"
+msgstr "已停止"
+
+# Source: view/qmodem/sms.js
+msgid "These are modem-side storage areas (AT+CPMS mem1/mem2/mem3), not the router disk. Messages are read into the device database."
+msgstr "这三项都是模组侧的存储区（对应 AT+CPMS 的 mem1/mem2/mem3），不是路由器的磁盘；短信读入后保存在设备数据库里。"
+
+# Source: view/qmodem/sms.js, view/qmodem/sms_conversation.js
+msgid "Failed to save timezone setting: "
+msgstr "保存时区设置失败："
