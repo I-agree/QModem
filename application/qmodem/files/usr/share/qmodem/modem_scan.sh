@@ -76,4 +76,3 @@ case "$action" in
         exit 1
         ;;
 esac
-#（注：内容由AI生成）
