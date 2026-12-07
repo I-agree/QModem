@@ -96,6 +96,8 @@ struct scan_result {
 	char voice_pcm_port[160];
 	char voice_pcm_interface[32];
 	int option_driver;
+	int present;
+	int is_hub;
 };
 
 struct daemon_state {
@@ -600,6 +602,18 @@ static void scan_usb_slot(const char *slot, struct scan_result *res)
 	snprintf(slot_path, sizeof(slot_path), "%s/bus/usb/devices/%s", QMODEM_SYSFS_ROOT, slot);
 	if (!is_dir(slot_path))
 		return;
+	res->present = 1;
+	{
+		char class_path[512], dev_class[16];
+		snprintf(class_path, sizeof(class_path), "%s/bDeviceClass", slot_path);
+		read_file_trim(class_path, dev_class, sizeof(dev_class));
+		/* bDeviceClass 09 (USB hub) is never a modem, e.g. the root hubs
+		 * of every controller show up as usb1..usbN in sysfs. */
+		if (!strcmp(dev_class, "09")) {
+			res->is_hub = 1;
+			return;
+		}
+	}
 	snprintf(res->modem_path, sizeof(res->modem_path), "%s/bus/usb/devices/%s/", QMODEM_SYSFS_ROOT, slot);
 	snprintf(vid_path, sizeof(vid_path), "%s/idVendor", slot_path);
 	snprintf(pid_path, sizeof(pid_path), "%s/idProduct", slot_path);
@@ -752,6 +766,7 @@ static void scan_pcie_slot(const char *slot, struct scan_result *res)
 	snprintf(slot_path, sizeof(slot_path), QMODEM_SYSFS_ROOT "/bus/pci/devices/%s", slot);
 	if (!is_dir(slot_path))
 		return;
+	res->present = 1;
 	snprintf(res->modem_path, sizeof(res->modem_path), "/sys/bus/pci/devices/%s/", slot);
 
 	if (strlen(slot) > 4) {
@@ -1120,6 +1135,14 @@ static int add_modem(const char *slot, const char *slot_type)
 		goto out_fail;
 	}
 
+	if (!res.present) {
+		log_msg(LOG_L_DEBUG, "slot=%s type=%s not present, skip", slot, slot_type);
+		goto out_gone;
+	}
+	if (res.is_hub) {
+		log_msg(LOG_L_DEBUG, "slot=%s type=%s is a usb hub, skip", slot, slot_type);
+		goto out_gone;
+	}
 	if (!res.net_devices.len) {
 		log_msg(LOG_L_INFO, "slot=%s type=%s has no net device yet", slot, slot_type);
 		goto out_fail;
@@ -1252,6 +1275,13 @@ out_fail:
 	sl_free(&res.pcie_at_ports);
 	sl_free(&res.valid_at_ports);
 	return 1;
+
+out_gone:
+	sl_free(&res.net_devices);
+	sl_free(&res.at_ports);
+	sl_free(&res.pcie_at_ports);
+	sl_free(&res.valid_at_ports);
+	return 2;
 }
 
 static void remove_modem(const char *section)
@@ -1281,9 +1311,19 @@ static void remove_modem(const char *section)
 
 static void disable_slot(const char *slot)
 {
-	char section[128], key[256];
+	char section[128], key[256], existing[64], state[32];
 	char *argv_reorder[] = { "uci", "-q", "reorder", key, NULL };
 	section_from_slot(slot, section, sizeof(section));
+	snprintf(key, sizeof(key), "qmodem.%s", section);
+	if (uci_get(key, existing, sizeof(existing)) || !existing[0]) {
+		log_msg(LOG_L_DEBUG, "skip disable slot=%s: section=%s absent", slot, section);
+		return;
+	}
+	snprintf(key, sizeof(key), "qmodem.%s.state", section);
+	if (!uci_get(key, state, sizeof(state)) && !strcmp(state, "disabled")) {
+		log_msg(LOG_L_DEBUG, "skip disable slot=%s: already disabled", slot);
+		return;
+	}
 	config_lock();
 	snprintf(key, sizeof(key), "qmodem.%s=1", section);
 	run_exec(argv_reorder, 3);
@@ -1572,8 +1612,12 @@ static void process_event(struct event *e)
 {
 	log_msg(LOG_L_INFO, "processing %s attempts=%d", e->key, e->attempts);
 	switch (e->type) {
-	case EV_ADD:
-		if (add_modem(e->slot, e->slot_type) != 0) {
+	case EV_ADD: {
+		int rc = add_modem(e->slot, e->slot_type);
+		if (rc == 2) {
+			log_msg(LOG_L_DEBUG, "drop add slot=%s type=%s (no device to wait for)",
+				e->slot, e->slot_type);
+		} else if (rc != 0) {
 			if (e->attempts < g.add_retry_max) {
 				log_msg(LOG_L_INFO, "retry add slot=%s type=%s next_delay=%d attempt=%d/%d",
 					e->slot, e->slot_type, g.add_retry_delay, e->attempts + 1, g.add_retry_max);
@@ -1584,6 +1628,7 @@ static void process_event(struct event *e)
 			}
 		}
 		break;
+	}
 	case EV_REMOVE:
 		remove_modem(e->section);
 		break;
@@ -1798,3 +1843,4 @@ int main(int argc, char **argv)
 	closelog();
 	return 0;
 }
+//（注：内容由AI生成）
